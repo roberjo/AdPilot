@@ -1,14 +1,42 @@
 import { supabaseAdmin } from '@/lib/db/supabase';
 import type { AgentContext, Message } from '@/types';
 
+/**
+ * ContextManager handles all agent context retrieval and management.
+ * It serves as the central hub for gathering user data, conversation history,
+ * integrations, and ad accounts needed by agents to process requests.
+ */
 export class ContextManager {
-  // Get full agent context for a user and conversation
+  /**
+   * Retrieves complete agent context for processing a user message.
+   * 
+   * This method gathers all necessary information from multiple database tables:
+   * - User profile and preferences
+   * - Conversation history with previous messages
+   * - Connected integrations (ad platforms, email services)
+   * - Ad accounts linked to the user
+   * 
+   * @param userId - The UUID of the authenticated user
+   * @param conversationId - The UUID of the current conversation
+   * @param message - The new message from the user to process
+   * 
+   * @returns AgentContext object containing all required data for agent processing
+   * @throws Error if user or conversation not found
+   * 
+   * @example
+   * const context = await ContextManager.getContext(
+   *   'user-uuid',
+   *   'conversation-uuid',
+   *   'Show me my campaign performance'
+   * );
+   */
   static async getContext(
     userId: string,
     conversationId: string,
     message: string
   ): Promise<AgentContext> {
-    // Get user data
+    // Step 1: Fetch user profile data including preferences
+    // This includes the user's LLM provider preference, notification settings, etc.
     const { data: user, error: userError } = await supabaseAdmin
       .from('users')
       .select('*')
@@ -19,7 +47,9 @@ export class ContextManager {
       throw new Error('User not found');
     }
 
-    // Get conversation history
+    // Step 2: Fetch conversation history
+    // This includes all previous messages in the conversation for context
+    // The conversation messages are stored as JSONB for flexibility
     const conversationResult = await supabaseAdmin
       .from('conversations')
       .select('*')
@@ -30,30 +60,41 @@ export class ContextManager {
       throw new Error('Conversation not found');
     }
 
-    // TypeScript workaround for Supabase type narrowing issue
-    const conversation = conversationResult.data as any;
+    // Note: @ts-ignore used due to TypeScript's inability to narrow Supabase types after error checks
+    // This is a known issue with Supabase client type definitions and control flow analysis
+    // @ts-ignore - TypeScript has issues with Supabase type narrowing after error checks
+    const conversation = conversationResult.data;
 
-    // Get integrations
+    // Step 3: Get all active integrations for the user
+    // These are the connected ad platforms (Google Ads, Meta Ads) and email services
+    // Only active integrations are fetched to avoid showing disconnected services
     const { data: integrations } = await supabaseAdmin
       .from('integrations')
       .select('*')
       .eq('user_id', userId)
       .eq('is_active', true);
 
-    // Get ad accounts
+    // Step 4: Get all active ad accounts
+    // These are specific account IDs linked to each integration platform
+    // Agents use these to query and modify campaigns
     const { data: adAccounts } = await supabaseAdmin
       .from('ad_accounts')
       .select('*')
       .eq('user_id', userId)
       .eq('is_active', true);
 
+    // Return the complete context object that agents will use
+    // This provides agents with everything they need to understand the user's request
+    // and execute actions on their behalf
     return {
       userId,
       conversationId,
       message,
+      // @ts-ignore - Type narrowing issue with Supabase
       history: (conversation.messages as any) || [],
       integrations: integrations || [],
       adAccounts: adAccounts || [],
+      // @ts-ignore - Type narrowing issue with Supabase
       userPreferences: user.preferences as any,
     };
   }
@@ -73,15 +114,19 @@ export class ContextManager {
       throw new Error('Conversation not found');
     }
 
-    // TypeScript workaround for Supabase type narrowing issue
-    const conversation = conversationResult.data as any;
+    // @ts-ignore - TypeScript has issues with Supabase type narrowing after error checks
+    const conversation = conversationResult.data;
     const messages = (conversation.messages as any) || [];
     messages.push(message);
 
-    const { error: updateError } = await supabaseAdmin
+    // @ts-ignore - Type narrowing issue with Supabase
+    const result = await supabaseAdmin
       .from('conversations')
+      // @ts-ignore
       .update({ messages, updated_at: new Date().toISOString() })
       .eq('id', conversationId);
+    
+    const { error: updateError } = result;
 
     if (updateError) {
       throw new Error('Failed to update conversation');
